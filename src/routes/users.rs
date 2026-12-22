@@ -21,6 +21,7 @@ use axum::{
 use essence::{
     auth::generate_token,
     db::{get_pool, AuthDbExt, GuildDbExt, UserDbExt},
+    error::UserInteractionType,
     http::{
         auth::LoginResponse,
         user::{
@@ -215,7 +216,7 @@ pub async fn create_user(
     parse_and_validate_email(&email)?;
 
     let db = get_pool();
-    if db.is_email_taken(&email).await? {
+    if db.is_email_taken(&email, None).await? {
         return Err(Response::from(Error::AlreadyTaken {
             what: "email".to_string(),
             message: "Email is already taken".to_string(),
@@ -506,6 +507,9 @@ pub async fn add_friend(
         message: message.to_string(),
     })?;
 
+    db.assert_user_can_interact_with(user_id, target.id, UserInteractionType::FriendRequest)
+        .await?;
+
     let mut transaction = db.begin().await?;
     let (outgoing, incoming) = transaction
         .create_relationship(user_id, target.id, RelationshipType::OutgoingRequest)
@@ -635,6 +639,7 @@ pub async fn delete_relationship(
             message: "You do not have a relationship with this user.".to_string(),
         }));
     }
+    transaction.commit().await?;
 
     #[cfg(feature = "ws")]
     {
@@ -652,8 +657,6 @@ pub async fn delete_relationship(
             outgoing.await?;
         }
     }
-
-    transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

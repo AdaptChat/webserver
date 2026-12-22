@@ -54,22 +54,32 @@ pub async fn login(json: Json<LoginRequest>) -> RouteResult<LoginResponse> {
     }) = json;
 
     let db = get_pool();
-    let mut user = db
-        .fetch_client_user_by_email(&email)
-        .await?
-        .ok_or_not_found("user", "user with the given email not found")?;
-
-    assert_not_bot_account(
-        user.flags,
-        "Bots cannot login with this method, use a bot token instead",
-    )?;
-
-    if !verify_password(password, user.password.take().unwrap_or_default()).await? {
-        return Err(Response::from(Error::InvalidCredentials {
-            what: "password".to_string(),
-            message: "Invalid password".to_string(),
+    let candidates = db.fetch_client_users_by_email(&email).await?;
+    if candidates.is_empty() {
+        return Err(Response::from(Error::NotFound {
+            entity: "user".to_string(),
+            message: "user with the given email not found".to_string(),
         }));
     }
+
+    // Some older accounts share the same email, in which case the password tells them apart
+    let mut authenticated = None;
+    for mut user in candidates {
+        assert_not_bot_account(
+            user.flags,
+            "Bots cannot login with this method, use a bot token instead",
+        )?;
+
+        let hash = user.password.take().unwrap_or_default();
+        if verify_password(password.clone(), hash).await? {
+            authenticated = Some(user);
+            break;
+        }
+    }
+    let user = authenticated.ok_or_else(|| Error::InvalidCredentials {
+        what: "password".to_string(),
+        message: "Invalid password".to_string(),
+    })?;
 
     let mut transaction = db.begin().await?;
     let revoked = if method == TokenRetrievalMethod::Revoke {
@@ -138,7 +148,7 @@ pub async fn request_email_verification(
                 }));
             }
         }
-        if db.is_email_taken(email).await? {
+        if db.is_email_taken(email, Some(user_id)).await? {
             return Err(Response::from(Error::AlreadyTaken {
                 what: "email".to_string(),
                 message: "Email is already taken".to_string(),
@@ -224,6 +234,13 @@ pub async fn verify_email_followup(
     let mut transaction = db.begin().await?;
 
     if let Some(ref email) = pending_email {
+        // another account may have used the email since the code was requested
+        if db.is_email_taken(email, Some(user_id)).await? {
+            return Err(Response::from(Error::AlreadyTaken {
+                what: "email".to_string(),
+                message: "This email is already taken.".to_string(),
+            }));
+        }
         transaction.update_user_email(user_id, email).await?;
     }
 
