@@ -59,7 +59,6 @@ impl From<Notification> for Message {
     }
 }
 
-#[derive(Debug)]
 struct NotificationTask {
     recipients: Vec<String>,
     msg: Notification,
@@ -116,7 +115,7 @@ pub async fn push_to_users(users: impl AsRef<[u64]> + Send, notif: Notification)
 async fn worker() {
     loop {
         let notif = QUEUE.pop().await;
-        info!("pushing notification: {notif:?}");
+        debug!("pushing notification to {} devices", notif.recipients.len());
 
         let mut message: Message = notif.msg.into();
 
@@ -129,6 +128,15 @@ async fn worker() {
                 }
                 match get_client().await.send(&message).await {
                     Err(Error::FCM { status_code, body }) => match status_code {
+                        // The key belongs to another FCM project. Other 403 errors are caused by our
+                        // own credentials, for which keys must be kept.
+                        403 if body.contains("SENDER_ID_MISMATCH") => {
+                            info!("registration key of another project, deleting.");
+                            // UNWRAP: message.token is the token variable in this iteration
+                            let token = message.token.unwrap();
+                            let _ = get_pool().delete_push_key(token).await;
+                            break;
+                        }
                         400 | 404 => {
                             info!("expired registration key, deleting.");
                             // UNWRAP: message.token is the token variable in this iteration

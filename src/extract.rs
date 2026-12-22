@@ -122,10 +122,9 @@ where
 
         let body = Bytes::from_request(req, state)
             .await
-            .map_err(|err| Error::InternalError {
-                what: Some("deserialization".to_string()),
-                message: "failed to buffer request body".to_string(),
-                debug: Some(format!("{err:?}")),
+            .map_err(|err| Error::MalformedBody {
+                error_type: MalformedBodyErrorType::InvalidJson,
+                message: err.body_text(),
             })?;
 
         let deserialized = match method {

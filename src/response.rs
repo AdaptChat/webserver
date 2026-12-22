@@ -38,7 +38,26 @@ impl<T: Serialize> Response<T> {
 
 impl<T: Into<Error>> From<T> for Response<Error> {
     fn from(err: T) -> Self {
-        let err = err.into();
+        let err = match err.into() {
+            // Details can include database errors and other internals, so only log them
+            Error::InternalError {
+                what,
+                message,
+                debug,
+            } => {
+                error!(
+                    "internal error ({}): {message} {}",
+                    what.as_deref().unwrap_or("unknown"),
+                    debug.as_deref().unwrap_or_default(),
+                );
+                Error::InternalError {
+                    what: None,
+                    message: "Internal server error".to_string(),
+                    debug: None,
+                }
+            }
+            err => err,
+        };
         Self(
             StatusCode::from_u16(err.http_status_code().unwrap_or(0))
                 .expect("error does not have an HTTP status code"),
