@@ -3,20 +3,19 @@ use crate::response::Response;
 use axum::{
     body::Body,
     extract::ConnectInfo,
-    http::{header::FORWARDED, Request},
+    http::Request,
     response::{IntoResponse, Response as AxumResponse},
 };
 use axum_extra::headers::HeaderMap;
 use dashmap::DashMap;
 use essence::Error;
-use forwarded_header_value::{ForwardedHeaderValue, Identifier};
 use tower::{Layer, Service};
 
 use std::{
     future::Future,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -188,41 +187,42 @@ impl<S> Layer<S> for RatelimitLayer {
     }
 }
 
-// Implmentation from https://github.com/imbolc/axum-client-ip/blob/main/src/lib.rs
-fn get_ip(req: &Request<Body>) -> Option<IpAddr> {
-    let headers = req.headers();
+/// Whether to trust the client IP header from peers which are not on the loopback interface. Only
+/// enable this if this server is exclusively reachable through a proxy which sets the header.
+static TRUST_PROXY_HEADERS: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("TRUST_PROXY_HEADERS").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+});
 
-    headers
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .and_then(|s| s.split(',').find_map(|s| s.trim().parse::<IpAddr>().ok()))
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|hv| hv.to_str().ok())
-                .and_then(|s| s.parse::<IpAddr>().ok())
-        })
-        .or_else(|| {
-            headers.get_all(FORWARDED).iter().find_map(|hv| {
-                hv.to_str()
-                    .ok()
-                    .and_then(|s| ForwardedHeaderValue::from_forwarded(s).ok())
-                    .and_then(|f| {
-                        f.iter()
-                            .filter_map(|fs| fs.forwarded_for.as_ref())
-                            .find_map(|ident| match ident {
-                                Identifier::SocketAddr(a) => Some(a.ip()),
-                                Identifier::IpAddr(ip) => Some(*ip),
-                                _ => None,
-                            })
-                    })
-            })
-        })
-        .or_else(|| {
-            req.extensions()
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(addr)| addr.ip())
-        })
+/// Resolves the IP address to rate limit the request by.
+///
+/// Clients can send any header they like, so the header set by Cloudflare is only used if the
+/// request came from a trusted proxy. Other forwarding headers are never used, since Cloudflare
+/// passes on the values which were sent by the client.
+fn get_ip(req: &Request<Body>) -> Option<IpAddr> {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_canonical())?;
+
+    Some(resolve_ip(peer, req.headers(), *TRUST_PROXY_HEADERS))
+}
+
+fn resolve_ip(peer: IpAddr, headers: &HeaderMap, trust_any_peer: bool) -> IpAddr {
+    let forwarded = (trust_any_peer || peer.is_loopback())
+        .then(|| headers.get("cf-connecting-ip"))
+        .flatten()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+
+    normalize_ip(forwarded.unwrap_or(peer))
+}
+
+/// A single IPv6 client usually controls an entire /64 block, so the block is treated as one.
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & !u128::from(u64::MAX))),
+        ip @ IpAddr::V4(_) => ip,
+    }
 }
 
 macro_rules! ratelimit {
@@ -237,3 +237,31 @@ macro_rules! ratelimit {
 }
 
 pub(crate) use ratelimit;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(peer: &str, header: &str, trust: bool) -> String {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", header.parse().unwrap());
+        headers.insert("x-forwarded-for", "9.9.9.9".parse().unwrap());
+        resolve_ip(peer.parse().unwrap(), &headers, trust).to_string()
+    }
+
+    #[test]
+    fn header_is_only_trusted_from_proxies() {
+        assert_eq!(resolve("127.0.0.1", "1.2.3.4", false), "1.2.3.4");
+        assert_eq!(resolve("5.6.7.8", "1.2.3.4", false), "5.6.7.8");
+        assert_eq!(resolve("172.18.0.2", "1.2.3.4", true), "1.2.3.4");
+        assert_eq!(resolve("127.0.0.1", "garbage", false), "127.0.0.1");
+    }
+
+    #[test]
+    fn ipv6_is_limited_by_block() {
+        assert_eq!(
+            resolve("127.0.0.1", "2001:db8:1:2:3:4:5:6", false),
+            resolve("127.0.0.1", "2001:db8:1:2:ffff::1", false),
+        );
+    }
+}

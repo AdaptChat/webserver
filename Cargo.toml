@@ -26,7 +26,6 @@ env_logger = "0.11"
 erased-serde = "0.4"
 essence = { path = "../essence", features = ["webserver"] }
 fcm_v1 = { git = "https://github.com/Cryptex-github/fcm_v1.git" }
-forwarded-header-value = "0.1"
 futures-util = "0"
 lettre = { version = "0.11", default-features = false, features = ["builder", "tokio1", "tokio1-rustls-tls", "smtp-transport"], optional = true }
 log = "0.4"
