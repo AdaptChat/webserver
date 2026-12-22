@@ -22,7 +22,11 @@ use crate::{
 use ::{
     axum::http::StatusCode,
     essence::{
-        cache::{delete_email_verification, get_email_verification, store_email_verification},
+        auth::generate_verification_code,
+        cache::{
+            delete_email_verification, get_email_verification, register_email_verification_attempt,
+            register_email_verification_request, store_email_verification,
+        },
         http::auth::{EmailVerificationFollowup, RequestEmailVerification},
         models::UserFlags,
     },
@@ -160,15 +164,19 @@ pub async fn request_email_verification(
         })?
     };
 
-    // NOTE: rand is not cryptographically secure, should this be changed?
-    let code = format!("{:06}", rand::random::<u32>() % 1_000_000);
+    let address = parse_and_validate_email(&target_email)?;
+    if !register_email_verification_request(user_id).await? {
+        return Err(too_many_verifications());
+    }
+
+    let code = generate_verification_code();
     store_email_verification(user_id, &code, new_email.as_deref()).await?;
 
     EmailMessage::VerifyEmail {
         username: &user.username,
         code: &code,
     }
-    .send(parse_and_validate_email(&target_email)?)
+    .send(address)
     .await?;
 
     Ok(StatusCode::NO_CONTENT)
@@ -205,6 +213,11 @@ pub async fn verify_email_followup(
             })
         })?;
 
+    if !register_email_verification_attempt(user_id).await? {
+        delete_email_verification(user_id).await?;
+        return Err(too_many_verifications());
+    }
+
     if code != expected_code {
         return Err(Response::from(Error::InvalidField {
             field: "code".to_string(),
@@ -232,6 +245,14 @@ pub async fn verify_email_followup(
     delete_email_verification(user_id).await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(feature = "email")]
+fn too_many_verifications() -> Response<Error> {
+    Response::from(Error::InvalidField {
+        field: "code".to_string(),
+        message: "Too many verification attempts, please try again in an hour.".to_string(),
+    })
 }
 
 pub fn router() -> Router {
