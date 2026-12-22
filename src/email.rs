@@ -12,7 +12,7 @@ use std::{
     env::var,
     fs::File,
     io::{BufRead, BufReader},
-    sync::LazyLock,
+    sync::{LazyLock, OnceLock},
 };
 
 #[derive(Clone)]
@@ -148,6 +148,8 @@ impl EmailMessage<'_> {
     /// Note: this method does not perform any formal validation of the provided email.
     pub async fn send(&self, recipient: Address) -> Result<()> {
         static SMTP_CONFIG: LazyLock<SmtpConfig> = LazyLock::new(SmtpConfig::from_env);
+        // Keeps connections open to be reused by later emails
+        static TRANSPORT: OnceLock<AsyncSmtpTransport<Tokio1Executor>> = OnceLock::new();
 
         let SmtpConfig {
             sender,
@@ -169,22 +171,26 @@ impl EmailMessage<'_> {
                 debug: Some(format!("{e:?}")),
             })?;
 
-        let mut transport = AsyncSmtpTransport::<Tokio1Executor>::relay(host).map_err(|e| {
-            Error::InternalError {
-                what: Some("smtp".to_string()),
-                message: "Failed to create SMTP transport".to_string(),
-                debug: Some(format!("{e:?}")),
+        let transport = if let Some(transport) = TRANSPORT.get() {
+            transport
+        } else {
+            let mut builder = AsyncSmtpTransport::<Tokio1Executor>::relay(host).map_err(|e| {
+                Error::InternalError {
+                    what: Some("smtp".to_string()),
+                    message: "Failed to create SMTP transport".to_string(),
+                    debug: Some(format!("{e:?}")),
+                }
+            })?;
+            if let Some(port) = port {
+                builder = builder.port(*port);
             }
-        })?;
-        if let Some(port) = port {
-            transport = transport.port(*port);
-        }
-        if let Some(credentials) = credentials {
-            transport = transport.credentials(credentials.clone());
-        }
+            if let Some(credentials) = credentials {
+                builder = builder.credentials(credentials.clone());
+            }
+            TRANSPORT.get_or_init(|| builder.build())
+        };
 
         transport
-            .build()
             .send(email)
             .await
             .map_err(|e| Error::InternalError {

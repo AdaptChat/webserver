@@ -105,8 +105,15 @@ pub async fn push_to_user(user_id: u64, notif: Notification) -> Result<()> {
 }
 
 pub async fn push_to_users(users: impl AsRef<[u64]> + Send, notif: Notification) -> Result<()> {
-    for user_id in users.as_ref() {
-        push_to_user(*user_id, notif.clone()).await?;
+    /// Allows for multiple workers to send the notification at the same time.
+    const RECIPIENTS_PER_TASK: usize = 50;
+
+    let keys = get_pool().fetch_push_keys_for(users.as_ref()).await?;
+    for recipients in keys.chunks(RECIPIENTS_PER_TASK) {
+        QUEUE.push(NotificationTask {
+            recipients: recipients.to_vec(),
+            msg: notif.clone(),
+        });
     }
 
     Ok(())
