@@ -17,7 +17,8 @@ use axum::{
 use essence::{
     db::{get_pool, GuildDbExt, MemberDbExt, RoleDbExt, UserDbExt},
     http::member::{AddBotPayload, BanMemberPayload, EditClientMemberPayload, EditMemberPayload},
-    models::{BotFlags, GuildBan, Member, Permissions},
+    models::{BotFlags, GuildBan, Member, ModelType, Permissions},
+    snowflake::with_model_type,
     utoipa, Error, Maybe, NotFoundExt,
 };
 use reqwest::StatusCode;
@@ -187,8 +188,15 @@ pub async fn edit_member(
     db.assert_member_in_guild(guild_id, member_id).await?;
     let perms = db.fetch_member_permissions(guild_id, user_id, None).await?;
 
+    if user_id != member_id {
+        db.assert_top_role_higher_than_target(guild_id, user_id, member_id)
+            .await?;
+    }
+
     if let Maybe::Value(ref nick) = payload.nick {
         validate_nick(nick)?;
+    }
+    if !payload.nick.is_absent() {
         db.assert_member_has_permissions_with(guild_id, perms, Permissions::MANAGE_NICKNAMES)?;
     }
 
@@ -197,15 +205,28 @@ pub async fn edit_member(
             db.assert_member_has_permissions_with(guild_id, perms, Permissions::MANAGE_ROLES)?;
 
             let (top_role_id, top_role_position) = db.fetch_top_role(guild_id, user_id).await?;
-            let target_position = db.fetch_highest_position_in(guild_id, roles).await?;
+            // Both adding and removing a role requires it to be lower than the top role
+            let current = db
+                .fetch_member_by_id(guild_id, member_id)
+                .await?
+                .and_then(|member| member.roles)
+                .unwrap_or_default();
+            let changed: Vec<_> = roles
+                .iter()
+                .filter(|id| !current.contains(id))
+                .chain(current.iter().filter(|id| !roles.contains(id)))
+                .copied()
+                .filter(|&id| id != with_model_type(guild_id, ModelType::Role))
+                .collect();
+            let target_position = db.fetch_highest_position_in(guild_id, &changed).await?;
 
-            if target_position >= top_role_position {
+            if !changed.is_empty() && target_position >= top_role_position {
                 return Err(Response::from(Error::RoleTooLow {
                     guild_id,
                     top_role_id,
                     top_role_position,
                     desired_position: target_position,
-                    message: "You cannot assign roles higher than your top role".to_string(),
+                    message: "You can only add or remove roles lower than your top role".to_string(),
                 }));
             }
         }

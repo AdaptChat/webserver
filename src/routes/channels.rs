@@ -492,16 +492,25 @@ pub async fn edit_channel(
 
         if let Some(overwrites) = &payload.overwrites {
             let old = db.fetch_channel_overwrites(channel_id).await?;
+            // Removing an overwrite requires the same permissions as creating it. Overwrites that
+            // are left unchanged do not require any.
+            let removed = old
+                .iter()
+                .filter(|old| !overwrites.iter().any(|new| new.id == old.id));
             let difference: Vec<_> = overwrites
                 .iter()
-                .map(|new| {
+                .filter_map(|new| {
                     let mut new = new.clone();
                     if let Some(old) = old.iter().find(|old| old.id == new.id) {
                         new.permissions.allow ^= old.permissions.allow;
                         new.permissions.deny ^= old.permissions.deny;
+                        if new.permissions.allow.is_empty() && new.permissions.deny.is_empty() {
+                            return None;
+                        }
                     }
-                    new
+                    Some(new)
                 })
+                .chain(removed.cloned())
                 .collect();
 
             validate_overwrites(user_id, guild_id.unwrap(), Some(channel_id), &difference).await?;
