@@ -54,9 +54,8 @@ pub async fn get_pool() -> Object {
 }
 
 fn is_exchange_declared(exchange: &str) -> bool {
-    let mut guard = DECLARED_EXCHANGES.lock().unwrap();
-    let set = guard.get_or_insert_with(HashSet::new);
-    !set.insert(exchange.to_string())
+    let guard = DECLARED_EXCHANGES.lock().unwrap();
+    guard.as_ref().is_some_and(|set| set.contains(exchange))
 }
 
 async fn ensure_exchange_declared(
@@ -76,6 +75,12 @@ async fn ensure_exchange_declared(
                 FieldTable::default(),
             )
             .await?;
+        // Only mark it as declared once confirmed by the broker, as declaring it twice is harmless
+        DECLARED_EXCHANGES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashSet::new)
+            .insert(exchange.to_string());
     }
     Ok(())
 }

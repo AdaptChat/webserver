@@ -224,7 +224,7 @@ pub async fn create_message(
             let buffer = field.bytes().await.multipart_into_err()?;
             let size = buffer.len();
 
-            let id = cdn::upload_attachment(filename.clone(), buffer.to_vec()).await?;
+            let id = cdn::upload_attachment(filename.clone(), buffer).await?;
 
             Some(Attachment {
                 id,
@@ -493,7 +493,7 @@ async fn modify_message_flags(
         .edit_message_flags(channel_id, message_id, enable, disable)
         .await?;
 
-    if let Some(system_message) = system_message {
+    let system_message = if let Some(system_message) = system_message {
         let system_message = transaction
             .send_system_message(
                 channel_id,
@@ -501,19 +501,23 @@ async fn modify_message_flags(
                 system_message,
             )
             .await?;
+        Some(system_message)
+    } else {
+        None
+    };
+    transaction.commit().await?;
 
-        #[cfg(feature = "ws")]
+    #[cfg(feature = "ws")]
+    if let Some(message) = system_message {
         amqp::publish_bulk_event(
             guild_id.unwrap_or(channel_id),
             OutboundMessage::MessageCreate {
-                message: system_message,
+                message,
                 nonce: None,
             },
         )
         .await?;
     }
-
-    transaction.commit().await?;
     Ok(())
 }
 

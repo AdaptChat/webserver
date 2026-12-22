@@ -1,3 +1,4 @@
+use axum::body::Bytes;
 use data_url::DataUrl;
 use essence::Error;
 use reqwest::{
@@ -120,13 +121,16 @@ fn data_scheme_to_bytes(
 
 async fn upload<T: CdnResponse>(
     endpoint: &str,
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     filename: String,
 ) -> essence::Result<T> {
+    let bytes = bytes.into();
+    let size = bytes.len() as u64;
+    let part = Part::stream_with_length(bytes, size).file_name(filename);
     let response = get_client()
         .post([CDN_URL, endpoint].concat())
         .header("Authorization", ["Bearer ", CDN_AUTHORIZATION].concat())
-        .multipart(Form::new().part("file", Part::bytes(bytes).file_name(filename)))
+        .multipart(Form::new().part("file", part))
         .send()
         .await
         .map_err(|e| Error::InternalError {
@@ -201,7 +205,7 @@ define_upload_fn!(
 );
 
 /// Uploads an attachment to the CDN and returns its UUID.
-pub async fn upload_attachment(filename: String, bytes: Vec<u8>) -> essence::Result<Uuid> {
+pub async fn upload_attachment(filename: String, bytes: Bytes) -> essence::Result<Uuid> {
     upload::<CdnAttachmentUploadResponse>("/attachments", bytes, filename)
         .await
         .map(|resp| resp.id)
