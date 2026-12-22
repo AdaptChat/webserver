@@ -37,8 +37,18 @@ use crate::{
     path = "/emojis",
     responses((status = OK, description = "List of unicode emojis", body = Vec<EmojiData>)),
 )]
-pub async fn list_unicode_emojis() -> RouteResult<Vec<EmojiData>> {
-    Ok(Response::ok(get_emoji_lookup().values().cloned().collect()))
+pub async fn list_unicode_emojis() -> RouteResult<Vec<&'static EmojiData>> {
+    Ok(Response::ok(get_emoji_lookup().values().collect()))
+}
+
+fn validate_emoji_name(name: &str) -> Result<(), Error> {
+    if !(2..=100).contains(&name.trim().len()) {
+        return Err(Error::InvalidField {
+            field: "name".to_string(),
+            message: "emoji name must be between 2 to 100 characters long".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Create Custom Emoji
@@ -71,13 +81,7 @@ async fn create_emoji(
     Path(guild_id): Path<u64>,
     Json(CreateEmojiPayload { name, image }): Json<CreateEmojiPayload>,
 ) -> RouteResult<CustomEmoji> {
-    if name.len() > 100 {
-        return Err(Error::InvalidField {
-            field: "name".to_string(),
-            message: "emoji name must be between 2 to 100 characters long".to_string(),
-        }
-        .into());
-    }
+    validate_emoji_name(&name)?;
     let mut db = get_pool();
     db.assert_member_has_permissions(guild_id, user_id, None, Permissions::MANAGE_EMOJIS)
         .await?;
@@ -171,6 +175,7 @@ pub async fn edit_emoji(
     Path((guild_id, emoji_id)): Path<(u64, u64)>,
     Json(EditEmojiPayload { name }): Json<EditEmojiPayload>,
 ) -> RouteResult<CustomEmoji> {
+    validate_emoji_name(&name)?;
     let mut db = get_pool();
     db.assert_member_has_permissions(guild_id, user_id, None, Permissions::MANAGE_EMOJIS)
         .await?;
