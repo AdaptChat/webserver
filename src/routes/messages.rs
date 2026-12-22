@@ -608,7 +608,9 @@ async fn get_message_reactions(
 ) -> RouteResult<Vec<Reaction>> {
     maybe_assert_permissions(channel_id, user_id, Permissions::VIEW_CHANNEL).await?;
 
-    let reactions = get_pool().fetch_reactions(message_id).await?;
+    let db = get_pool();
+    db.assert_message_in_channel(channel_id, message_id).await?;
+    let reactions = db.fetch_reactions(message_id).await?;
     Ok(Response::ok(reactions))
 }
 
@@ -621,7 +623,7 @@ async fn resolve_emoji(user_id: Option<u64>, emoji: String) -> essence::Result<P
             .await?
             .ok_or_not_found("emoji", "emoji not found")?;
         if let Some(user_id) = user_id {
-            db.assert_member_in_guild(user_id, emoji.guild_id).await?;
+            db.assert_member_in_guild(emoji.guild_id, user_id).await?;
         }
         Ok(emoji.into())
     } else if get_emoji_lookup().contains_key(&emoji) {
@@ -664,16 +666,22 @@ async fn add_reaction(
     let emoji = resolve_emoji(Some(user_id), emoji).await?;
 
     let mut db = get_pool();
-    // If reaction already exists, fetch guild ID normally, otherwise fetch guild ID via asserting
-    // permissions
-    let guild_id = if db.reaction_exists(message_id, None, &emoji).await? {
-        db.inspect_channel(channel_id)
-            .await?
-            .ok_or_not_found("channel", "channel not found")?
-            .guild_id
-    } else {
-        maybe_assert_permissions(channel_id, user_id, Permissions::ADD_REACTIONS).await?
-    };
+    let guild_id =
+        maybe_assert_permissions(channel_id, user_id, Permissions::VIEW_CHANNEL).await?;
+    db.assert_message_in_channel(channel_id, message_id).await?;
+
+    // Reacting with an emoji that was already added by someone else needs no further permissions
+    if let Some(guild_id) = guild_id {
+        if !db.reaction_exists(message_id, None, &emoji).await? {
+            db.assert_member_has_permissions(
+                guild_id,
+                user_id,
+                Some(channel_id),
+                Permissions::ADD_REACTIONS,
+            )
+            .await?;
+        }
+    }
 
     let added = db.add_reaction(message_id, user_id, &emoji).await?;
     #[cfg(feature = "ws")]
@@ -716,16 +724,13 @@ async fn remove_reaction(
     let emoji = resolve_emoji(None, emoji).await?;
 
     let mut db = get_pool();
+    let guild_id =
+        maybe_assert_permissions(channel_id, user_id, Permissions::VIEW_CHANNEL).await?;
+    db.assert_message_in_channel(channel_id, message_id).await?;
     let removed = db.remove_reaction(message_id, user_id, &emoji).await?;
 
     #[cfg(feature = "ws")]
     if removed {
-        let guild_id = db
-            .inspect_channel(channel_id)
-            .await?
-            .ok_or_not_found("channel", "channel not found")?
-            .guild_id;
-
         amqp::publish_bulk_event(
             guild_id.unwrap_or(channel_id),
             OutboundMessage::ReactionRemove {
@@ -775,6 +780,7 @@ async fn remove_user_reaction(
             message: String::from("Channel must be in a guild"),
         })?;
 
+    db.assert_message_in_channel(channel_id, message_id).await?;
     let removed = db
         .remove_reaction(message_id, target_user_id, &emoji)
         .await?;
@@ -810,6 +816,7 @@ async fn bulk_remove_reactions(
             message: String::from("Channel must be in a guild"),
         })?;
 
+    db.assert_message_in_channel(channel_id, message_id).await?;
     db.bulk_remove_reactions(message_id, emoji.as_ref()).await?;
 
     #[cfg(feature = "ws")]
