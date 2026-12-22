@@ -28,3 +28,21 @@ pub fn assert_not_bot_account(
 
     Ok(())
 }
+
+/// Finalizes the revocation of tokens after their deletion was committed to the database, which
+/// includes disconnecting all websocket sessions using them.
+pub async fn revoke_sessions(user_id: u64, token_hashes: Vec<String>) -> essence::Result<()> {
+    if token_hashes.is_empty() {
+        return Ok(());
+    }
+    essence::cache::revoke_tokens(&token_hashes).await?;
+
+    #[cfg(feature = "ws")]
+    crate::amqp::publish_user_event(
+        user_id,
+        essence::ws::OutboundMessage::TokensRevoked { token_hashes },
+    )
+    .await?;
+
+    Ok(())
+}

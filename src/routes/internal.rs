@@ -5,7 +5,8 @@ use crate::{
 };
 use axum::{extract::Path, routing::put, Router};
 use essence::{
-    db::{get_pool, UserDbExt},
+    cache::evict_tokens,
+    db::{get_pool, AuthDbExt, UserDbExt},
     models::UserFlags,
     Error, NotFoundExt,
 };
@@ -54,9 +55,11 @@ async fn set_flags(
             .await?
             .ok_or_not_found("User", "User does not exist")?;
 
-        base_flags | payload.add & !payload.remove
+        (base_flags | payload.add) & !payload.remove
     };
     db.set_user_flags_by_id(target_id, new_flags).await?;
+    // the user flags are cached along with the token
+    evict_tokens(&db.fetch_token_hashes(target_id).await?).await?;
 
     Ok(Response::ok(UserFlagsInfo { flags: new_flags }))
 }

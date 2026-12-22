@@ -1,7 +1,7 @@
 use crate::{
     extract::Json,
     ratelimit::ratelimit,
-    routes::{assert_not_bot_account, RouteResult},
+    routes::{assert_not_bot_account, revoke_sessions, RouteResult},
     Response,
 };
 use axum::{handler::Handler, routing::post, Router};
@@ -24,7 +24,8 @@ use ::{
     essence::{
         auth::generate_verification_code,
         cache::{
-            delete_email_verification, get_email_verification, register_email_verification_attempt,
+            delete_email_verification, evict_tokens, get_email_verification,
+            register_email_verification_attempt,
             register_email_verification_request, store_email_verification,
         },
         http::auth::{EmailVerificationFollowup, RequestEmailVerification},
@@ -70,23 +71,17 @@ pub async fn login(json: Json<LoginRequest>) -> RouteResult<LoginResponse> {
         }));
     }
 
-    if method == TokenRetrievalMethod::Reuse {
-        if let Some(token) = db.fetch_token(user.id).await? {
-            return Ok(Response::ok(LoginResponse {
-                user_id: user.id,
-                token,
-            }));
-        }
-    }
-
     let mut transaction = db.begin().await?;
-    if method == TokenRetrievalMethod::Revoke {
-        transaction.delete_all_tokens(user.id).await?;
-    }
+    let revoked = if method == TokenRetrievalMethod::Revoke {
+        transaction.delete_all_tokens(user.id).await?
+    } else {
+        Vec::new()
+    };
 
     let token = generate_token(user.id);
     transaction.register_token(user.id, &token).await?;
     transaction.commit().await?;
+    revoke_sessions(user.id, revoked).await?;
 
     Ok(Response::ok(LoginResponse {
         user_id: user.id,
@@ -243,6 +238,8 @@ pub async fn verify_email_followup(
 
     transaction.commit().await?;
     delete_email_verification(user_id).await?;
+    // the user flags are cached along with the token
+    evict_tokens(&db.fetch_token_hashes(user_id).await?).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

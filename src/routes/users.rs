@@ -8,7 +8,7 @@ use crate::{
     cdn::{get_client, upload_user_avatar},
     extract::{Auth, Json},
     ratelimit,
-    routes::{assert_not_bot_account, NoContentResult, RouteResult},
+    routes::{assert_not_bot_account, revoke_sessions, NoContentResult, RouteResult},
     Response,
 };
 use axum::{
@@ -361,7 +361,7 @@ pub async fn delete_user(
     )?;
 
     let DeleteUserPayload { password } = payload;
-    let mut db = get_pool();
+    let db = get_pool();
 
     if !db.verify_password(id, password).await? {
         return Err(Response::from(Error::InvalidCredentials {
@@ -370,7 +370,11 @@ pub async fn delete_user(
         }));
     }
 
-    db.delete_user(id).await?;
+    let mut transaction = db.begin().await?;
+    let tokens = transaction.delete_all_tokens(id).await?;
+    transaction.delete_user(id).await?;
+    transaction.commit().await?;
+    revoke_sessions(id, tokens).await?;
 
     #[cfg(feature = "ws")]
     amqp::publish_user_event(id, OutboundMessage::UserDelete { user_id: id }).await?;
@@ -862,9 +866,11 @@ pub async fn delete_bot(
     .await?;
 
     let mut transaction = db.begin().await?;
+    let tokens = transaction.delete_all_tokens(bot_id).await?;
     transaction.delete_user(bot_id).await?;
     transaction.delete_bot(bot_id).await?;
     transaction.commit().await?;
+    revoke_sessions(bot_id, tokens).await?;
 
     #[cfg(feature = "ws")]
     amqp::publish_user_event(bot_id, OutboundMessage::UserDelete { user_id: bot_id }).await?;
@@ -912,9 +918,10 @@ pub async fn regenerate_bot_token(
 
     let mut transaction = db.begin().await?;
     let token = generate_token(bot_id);
-    transaction.delete_all_tokens(bot_id).await?;
+    let revoked = transaction.delete_all_tokens(bot_id).await?;
     transaction.register_token(bot_id, &token).await?;
     transaction.commit().await?;
+    revoke_sessions(bot_id, revoked).await?;
 
     Ok(Response::ok(LoginResponse {
         user_id: bot_id,
