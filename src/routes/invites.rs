@@ -130,7 +130,7 @@ pub async fn delete_guild_invite(
     db.assert_member_has_permissions(guild_id, user_id, None, Permissions::MANAGE_INVITES)
         .await?;
 
-    db.delete_invite(&code).await?;
+    db.delete_invite(guild_id, &code).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

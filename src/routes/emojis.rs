@@ -175,7 +175,7 @@ pub async fn edit_emoji(
     db.assert_member_has_permissions(guild_id, user_id, None, Permissions::MANAGE_EMOJIS)
         .await?;
 
-    let updated = db.edit_emoji(emoji_id, name).await?;
+    let updated = db.edit_emoji(guild_id, emoji_id, name).await?;
     Ok(Response::ok(updated))
 }
 
@@ -202,7 +202,7 @@ pub async fn delete_emoji(
     db.assert_member_has_permissions(guild_id, user_id, None, Permissions::MANAGE_EMOJIS)
         .await?;
 
-    db.delete_emoji(emoji_id).await?;
+    db.delete_emoji(guild_id, emoji_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
