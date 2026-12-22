@@ -15,7 +15,7 @@ use std::{
     future::Future,
     net::{IpAddr, Ipv6Addr, SocketAddr},
     pin::Pin,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
     task::{Context, Poll},
     time::Duration,
 };
@@ -156,21 +156,40 @@ where
     }
 }
 
+type Buckets = Arc<DashMap<IpAddr, Bucket>>;
+
+/// The buckets of all rate limits, along with the time it takes to fully refill them.
+static ALL_BUCKETS: Mutex<Vec<(Duration, Buckets)>> = Mutex::new(Vec::new());
+
+/// Periodically removes buckets which are full again, as they are equivalent to new ones.
+pub async fn evict_idle_buckets() {
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        interval.tick().await;
+        for (per, buckets) in &*ALL_BUCKETS.lock().unwrap() {
+            buckets.retain(|_, bucket| bucket.last_refill.elapsed() <= *per);
+            buckets.shrink_to_fit();
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RatelimitLayer {
     pub rate: u16,
     pub per: u16,
-    pub buckets: Arc<DashMap<IpAddr, Bucket>>,
+    pub buckets: Buckets,
 }
 
 impl RatelimitLayer {
     #[must_use]
     pub fn new(rate: u16, per: u16) -> Self {
-        Self {
-            rate,
-            per,
-            buckets: Arc::new(DashMap::new()),
-        }
+        let buckets = Arc::new(DashMap::new());
+        ALL_BUCKETS
+            .lock()
+            .unwrap()
+            .push((Duration::from_secs(per.into()), buckets.clone()));
+
+        Self { rate, per, buckets }
     }
 }
 

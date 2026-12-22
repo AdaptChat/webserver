@@ -31,12 +31,14 @@ pub mod unicode;
 pub(crate) use ratelimit::ratelimit;
 pub use response::Response;
 
-use axum::{http::StatusCode, routing::get, Router};
+use axum::{extract::DefaultBodyLimit, http::StatusCode, routing::get, Router};
 use essence::utoipa::OpenApi;
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 use utoipa_scalar::{Scalar, Servable};
+
+const MAX_UPLOAD_SIZE: usize = 16 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -69,22 +71,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // Attachments and images encoded as base64 can be larger than the default limit of 2 MB
+    let upload_limit = || DefaultBodyLimit::max(MAX_UPLOAD_SIZE);
+
     let router = Router::new()
         .route("/", get(|| async { (StatusCode::OK, "Hello from Adapt") }))
         .route("/teapot", get(|| async { StatusCode::IM_A_TEAPOT }))
         .merge(routes::auth::router())
-        .merge(routes::channels::router())
-        .merge(routes::emojis::router())
-        .merge(routes::guilds::router())
+        .merge(routes::channels::router().layer(upload_limit()))
+        .merge(routes::emojis::router().layer(upload_limit()))
+        .merge(routes::guilds::router().layer(upload_limit()))
         .merge(routes::internal::router())
         .merge(routes::invites::router())
         .merge(routes::members::router())
-        .merge(routes::messages::router())
-        .merge(routes::roles::router())
-        .merge(routes::users::router())
+        .merge(routes::messages::router().layer(upload_limit()))
+        .merge(routes::roles::router().layer(upload_limit()))
+        .merge(routes::users::router().layer(upload_limit()))
         .merge(Scalar::with_url("/docs", spec))
         .layer(axum::middleware::from_fn(response::handle_accept_header))
         .layer(CorsLayer::permissive());
+
+    tokio::spawn(ratelimit::evict_idle_buckets());
 
     let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8077".to_string());
     let listener = TcpListener::bind(addr).await?;
