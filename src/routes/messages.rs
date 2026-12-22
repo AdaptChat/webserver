@@ -45,6 +45,8 @@ async fn maybe_assert_permissions(
     if let Some(guild_id) = guild_id {
         db.assert_member_has_permissions(guild_id, user_id, Some(channel_id), permissions)
             .await?;
+    } else {
+        db.assert_user_is_recipient(channel_id, user_id).await?;
     }
 
     Ok(guild_id)
@@ -423,28 +425,39 @@ pub async fn delete_message(
         .ok_or_not_found("channel", format!("Channel with ID {channel_id} not found"))?
         .guild_id;
 
-    if let Some(guild_id) = guild_id {
-        let perms = db
+    // Assert access to the channel before revealing whether the message exists
+    let permissions = if let Some(guild_id) = guild_id {
+        let permissions = db
             .fetch_member_permissions(guild_id, user_id, Some(channel_id))
             .await?;
+        db.assert_member_has_permissions_with(guild_id, permissions, Permissions::VIEW_CHANNEL)?;
+        permissions
+    } else {
+        db.assert_user_is_recipient(channel_id, user_id).await?;
+        Permissions::empty()
+    };
 
-        db.assert_member_has_permissions_with(guild_id, perms, Permissions::VIEW_CHANNEL)?;
-        // TODO: #[feature(let_chains)], when stabilized, will make this much cleaner
-        if let Some(author_id) = db
-            .inspect_message(message_id)
-            .await?
-            .ok_or_not_found("message", format!("Message with ID {message_id} not found"))?
-        {
-            if author_id != user_id {
-                db.assert_member_has_permissions_with(
-                    guild_id,
-                    perms,
-                    Permissions::MANAGE_MESSAGES,
-                )?;
+    let author_id = db
+        .inspect_message(channel_id, message_id)
+        .await?
+        .ok_or_not_found("message", format!("Message with ID {message_id} not found"))?;
 
-                db.assert_top_role_higher_than_target(guild_id, user_id, author_id)
-                    .await?;
-            }
+    if author_id != Some(user_id) {
+        let Some(guild_id) = guild_id else {
+            return Err(Response::from(Error::NotMessageAuthor {
+                message_id,
+                message: "You can only delete your own messages in DMs.".to_string(),
+            }));
+        };
+        db.assert_member_has_permissions_with(
+            guild_id,
+            permissions,
+            Permissions::MANAGE_MESSAGES,
+        )?;
+        // system messages have no author
+        if let Some(author_id) = author_id {
+            db.assert_top_role_higher_than_target(guild_id, user_id, author_id)
+                .await?;
         }
     }
 
@@ -473,20 +486,7 @@ async fn modify_message_flags(
     system_message: Option<MessageInfo>,
 ) -> essence::Result<()> {
     let db = get_pool();
-    let guild_id = db
-        .inspect_channel(channel_id)
-        .await?
-        .ok_or_not_found("channel", format!("Channel with ID {channel_id} not found"))?
-        .guild_id;
-
-    if let Some(guild_id) = guild_id {
-        db.assert_member_has_permissions_with(
-            guild_id,
-            db.fetch_member_permissions(guild_id, user_id, Some(channel_id))
-                .await?,
-            permissions,
-        )?;
-    }
+    let guild_id = maybe_assert_permissions(channel_id, user_id, permissions).await?;
 
     let mut transaction = db.begin().await?;
     transaction

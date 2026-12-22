@@ -431,9 +431,14 @@ pub async fn get_channel(
         .guild_id
     {
         db.assert_invoker_in_guild(guild_id, user_id).await?;
+    } else {
+        db.assert_user_is_recipient(channel_id, user_id).await?;
     }
 
-    let channel = db.fetch_channel(channel_id).await?.unwrap();
+    let channel = db
+        .fetch_channel(channel_id)
+        .await?
+        .ok_or_not_found("channel", format!("Channel with ID {channel_id} not found"))?;
     Ok(Response::ok(channel))
 }
 
