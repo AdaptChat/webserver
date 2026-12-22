@@ -86,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(axum::middleware::from_fn(response::handle_accept_header))
         .layer(CorsLayer::permissive());
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], 8077));
+    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8077".to_string());
     let listener = TcpListener::bind(addr).await?;
     axum::serve(
         listener,
